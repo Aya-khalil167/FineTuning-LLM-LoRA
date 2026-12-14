@@ -1,48 +1,162 @@
-# Activité pratique n°6 : fine-tuning LoRA d'un LLM
+# 🔧 MaintiDoc
 
-Adaptation de `Qwen/Qwen2.5-1.5B-Instruct` à la classification de tâches.
-À partir d'une description en texte libre, le modèle produit un JSON :
+Assistant documentaire destiné aux techniciens de maintenance. Il exploite des manuels techniques (texte, tableaux, schémas, photos) pour répondre à des questions avec des **références vérifiables** (fichier + page).
 
-```json
-{"categorie": "bug", "priorite": "haute", "bloquant": true}
+> **État du projet : Étape 1 sur 4** — RAG agentique multimodal.
+> MaintiDoc ne pilote aucun équipement et ne remplace pas un technicien habilité.
+
+## Fonctionnalités
+
+- **Extraction multimodale** d'un PDF : texte, tableaux, images et figures vectorielles (PyMuPDF)
+- **Indexation vectorielle** avec LlamaIndex, embeddings open source (`BAAI/bge-m3`) et stockage dans **PostgreSQL + pgvector**
+- **Recherche d'images** avec **CLIP** et par **légendes textuelles** générées par un modèle de vision
+- **Deux modes de réponse** (choix dans la barre latérale) :
+  - **Agent LangChain** : le LLM choisit lui-même ses outils (texte, tableaux, figures, CLIP) et peut enchaîner plusieurs recherches ;
+  - **RAG simple** : recherche fixe (texte + tableaux + figures) puis une seule génération, plus rapide.
+- **Choix du document interrogé** : plusieurs PDF peuvent être indexés, la recherche se limite au document sélectionné (ou à tous).
+- **Réponses fondées et citées** `[fichier p.N]`. Si l'agent répond sans avoir cherché, une recherche est forcée et un avertissement s'affiche.
+- **Figures affichées directement** dans la réponse quand la question demande un schéma, une figure ou une image.
+- **Sources vérifiables** : le menu « Sources (N) » montre les passages exacts utilisés (texte, tableaux en Markdown, images) et la liste des outils appelés.
+- **Interface Streamlit** : chargement du PDF, chat avec historique, photo optionnelle, bouton « Effacer la conversation ».
+
+## Architecture
+
+```mermaid
+flowchart LR
+    PDF[PDF] --> P[Extraction PyMuPDF]
+    P --> T[Texte + tableaux]
+    P --> I[Images / figures]
+    I --> V[Modèle de vision<br/>légendes]
+    I --> C[CLIP]
+    T --> E[Embeddings bge-m3]
+    V --> E
+    E --> PG[(PostgreSQL<br/>pgvector)]
+    C --> PG
+    Q[Question] --> M{Mode}
+    M -->|Agent| A[Agent LangChain<br/>Qwen / Ollama]
+    M -->|RAG simple| S[Recherche fixe<br/>+ 1 génération]
+    A -->|outils| PG
+    S --> PG
+    PG --> R[Réponse + figures + sources]
 ```
 
-## Structure
+## Prérequis
+
+- Python 3.10+ (testé avec 3.11 et 3.12)
+- [Docker](https://www.docker.com/) (pour PostgreSQL + pgvector)
+- [Ollama](https://ollama.com/)
+- RAM conseillée : 16 Go pour les modèles 7B ; 8 Go suffisent avec les modèles 3B
+
+## Installation
+
+```bash
+git clone https://github.com/<votre-compte>/maintidoc.git
+cd maintidoc
+
+# 1. Base de données (Docker Desktop doit être lancé)
+docker compose up -d
+
+# 2. Modèles Ollama
+ollama pull qwen2.5:7b        # LLM (ou qwen2.5:3b si peu de RAM)
+ollama pull qwen2.5vl:3b      # légendes d'images et description de photos
+
+# 3. Dépendances Python
+python -m venv .venv
+.venv\Scripts\activate        # Linux/macOS : source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+Sous Windows, si l'activation de l'environnement est bloquée :
+`Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`.
+
+## Utilisation
+
+```bash
+streamlit run app.py
+```
+
+1. Dans **1. Document**, chargez un PDF puis cliquez sur **Indexer le document**. La première indexation est longue (téléchargement de `bge-m3` et CLIP, légende de chaque image).
+2. Sélectionnez le document dans **Document interrogé**.
+3. Choisissez le mode dans **2. Mode** (Agent LangChain ou RAG simple).
+4. Posez vos questions dans le chat. Joignez éventuellement une photo d'équipement : elle est décrite automatiquement et la description est ajoutée à la question.
+5. Ouvrez **Sources (N)** pour vérifier les passages, tableaux et figures utilisés. Une réponse avec **Sources (0)** ne doit pas être considérée comme fiable.
+
+Exemples de questions :
+- « Combien de têtes d'attention utilise le Transformer de base ? »
+- « Quel est le score BLEU du Transformer (big) en anglais-allemand ? »
+- « Montre le schéma de l'architecture du Transformer. »
+- « Quel est le prix de ce modèle sur le marché ? » (information absente : le système doit le dire)
+
+## Structure du projet
 
 | Fichier | Rôle |
 |---|---|
-| `commun.py` | Configuration et évaluation partagées |
-| `01_evaluation_base.py` | Évaluation du modèle de base |
-| `02_entrainement_lora.py` | Entraînement LoRA et sauvegarde de l'adaptateur |
-| `03_evaluation_adapte.py` | Rechargement, évaluation et comparaison |
-| `04_fusion.py` | Fusion, sauvegarde et vérification |
-| `colab.ipynb` | Exécution sur Google Colab (GPU T4) |
-| `data/` | 24 exemples d'entraînement, 7 de validation |
-| `resultats/` | Scores, réponses, comparaison et courbe de loss |
-
-## Exécution
-
-```bash
-pip install -r requirements.txt
-python 01_evaluation_base.py
-python 02_entrainement_lora.py
-python 03_evaluation_adapte.py
-python 04_fusion.py
-```
+| `app.py` | Interface Streamlit (documents, modes, chat, figures, sources) |
+| `agent.py` | Agent LangChain, mode RAG simple et prompts système |
+| `tools.py` | Outils de recherche (texte, tableaux, figures, CLIP), filtre par document, liste des documents |
+| `ingest.py` | Extraction du PDF, légendes, indexation |
+| `stores.py` | Connexions pgvector, modèles d'embeddings et CLIP |
+| `config.py` | Paramètres (modèles, base de données) |
+| `docker-compose.yml` | PostgreSQL + pgvector |
 
 ## Configuration
 
-LoRA : `r=16`, `lora_alpha=32`, `lora_dropout=0.05`, `target_modules="all-linear"`.
-Entraînement : 5 epochs, batch 4, accumulation 2, learning rate 2e-4.
+Les modèles se règlent dans `config.py` ou par variables d'environnement :
 
-## Critères d'évaluation
+| Variable | Défaut | Description |
+|---|---|---|
+| `LLM_MODEL` | `qwen2.5:7b` | LLM de génération (doit gérer les appels d'outils) |
+| `VLM_MODEL` | `qwen2.5vl:3b` | Modèle de vision |
+| `PGHOST`, `PGPORT` | `localhost`, `5432` | Connexion PostgreSQL |
 
-JSON valide, `categorie`, `priorite`, `bloquant` et correspondance exacte des trois champs.
+Exemple sous PowerShell : `$env:LLM_MODEL="qwen2.5:3b"` avant `streamlit run app.py`.
 
-## Limites
+Pour changer le modèle d'embeddings, modifiez aussi `EMBED_DIM` (1024 pour `bge-m3`) et recréez les tables.
 
-La validation ne contient que 7 exemples (un exemple pèse environ 14 points).
-Elle sert aussi à choisir le meilleur checkpoint : les scores après fine-tuning sont
-donc probablement un peu optimistes.
+## Gérer l'index
 
-Les poids (adaptateur et modèle fusionné) ne sont pas versionnés à cause de leur taille.
+Supprimer **un seul document** :
+
+```bash
+docker compose exec db psql -U maintidoc -d maintidoc -c "DELETE FROM data_text_chunks WHERE metadata_->>'source' = 'mon_document.pdf'; DELETE FROM data_clip_images WHERE metadata_->>'source' = 'mon_document.pdf';"
+```
+
+Tout réinitialiser :
+
+```bash
+docker compose exec db psql -U maintidoc -d maintidoc -c "DROP TABLE IF EXISTS data_text_chunks, data_clip_images;"
+```
+
+## Dépannage
+
+| Problème | Cause et solution |
+|---|---|
+| `model '...' not found (404)` | Modèle non téléchargé : `ollama pull <modèle>` |
+| `unable to allocate ... buffer (500)` | RAM insuffisante : utiliser un modèle plus petit (3B), fermer d'autres applications |
+| Téléchargement d'un modèle échoue (`no such host`, connexion fermée) | Réseau instable ou filtré : relancer `ollama pull`, changer de réseau (partage de connexion), vider le DNS (`ipconfig /flushdns`) |
+| `port is already allocated` (5432) | Un autre projet Docker utilise PostgreSQL : l'arrêter, ou changer le port dans `docker-compose.yml` et définir `PGPORT` |
+| Page Streamlit blanche, puis « CONNECTING » | Le serveur Streamlit est arrêté (Ctrl + C, plantage mémoire) : le relancer et actualiser la page |
+| `[caption] échec ... exceeds the available context size` | Image trop grande pour le modèle de vision. Le contexte est réglé à 6144 dans `ingest.py` ; l'augmenter si besoin, puis réindexer |
+| Résultats en double | Document indexé plusieurs fois : le supprimer de l'index (voir ci-dessus) |
+| Réponse sans sources (Sources (0)) | L'agent n'a pas cherché : l'application force alors une recherche. Sinon, utiliser le mode RAG simple |
+| Schéma introuvable | Les figures vectorielles sont détectées par heuristique ; vérifier le dossier `data/images`, reformuler en anglais pour CLIP |
+
+## Limites connues
+
+- L'extraction de tableaux fonctionne mieux sur les tableaux à bordures ; les cellules vides ou fusionnées peuvent décaler une colonne. Vérifier les valeurs dans « Sources ».
+- Certains tableaux sont détectés comme des figures vectorielles ; une heuristique les écarte de l'affichage direct des figures.
+- CLIP comprend surtout l'anglais pour les requêtes textuelles.
+- La qualité des légendes dépend du modèle de vision choisi (`qwen2.5vl:3b` est léger, `qwen2.5vl:7b` plus précis).
+- Un petit LLM local (7B) peut mélanger des passages voisins ou ajouter des phrases non fondées : les réponses doivent toujours être vérifiées dans les sources citées.
+- Les passages envoyés au modèle sont limités à 2 500 caractères.
+
+## Feuille de route
+
+- [x] **Étape 1** — RAG agentique multimodal
+- [ ] **Étape 2** — Fine-tuning
+- [ ] **Étape 3** — Orchestration agentique et MCP (historique des interventions, préparation de tickets avec validation humaine)
+- [ ] **Étape 4** — Client web, Telegram/Discord, sécurité et déploiement
+
+## Licence
+
+À définir (par exemple MIT).
